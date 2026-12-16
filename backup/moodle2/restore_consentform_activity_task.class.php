@@ -130,10 +130,15 @@ class restore_consentform_activity_task extends restore_activity_task {
             $cmold = $this->get_old_moduleid();
             $cmnew = get_coursemodule_from_instance('consentform', $this->get_activityid(), $courseid);
             $cms = get_course_mods($courseid);
+            $changed = false;
             foreach ($cms as $cm) {
-                if (consentform_find_entry_availability($cm->id, $cmold)) {
-                    consentform_make_entry_availability($courseid, $cm->id, $cmnew->id);
+                if (consentform_find_entry_availability($cm->id, $cmold) === 1) {
+                    consentform_make_entry_availability($courseid, $cm->id, $cmnew->id, false);
+                    $changed = true;
                 }
+            }
+            if ($changed) {
+                rebuild_course_cache($courseid, false);
             }
         }
     }

@@ -14,7 +14,7 @@
 // along with Moodle. If not, see <http://www.gnu.org/licenses/>.
 
 /**
- * Add or remove the restriction of a course module when checkbox is clicked
+ * Keep the dependency checkboxes and row colours in sync while saving changes.
  *
  * @package
  * @subpackage mod_consentform
@@ -23,72 +23,97 @@
  * @license    http://www.gnu.org/copyleft/gpl.html GNU GPL v3 or later
  * @module     mod_consentform/checkboxclicked
  */
-define(['jquery', 'core/config'], function($, config) {
-        /**
-         *  @constructor
-         *  @alias module:mod_consentform/checkboxclicked
-         */
-         var Checkboxclicked = function() {
-            this.cmid = "";
-         };
 
-         var instance = new Checkboxclicked();
+import Config from 'core/config';
+import {exception as showException} from 'core/notification';
 
-         instance.init = function(param) {
+/**
+ * Initialise the dependency controls.
+ *
+ * @param {object} config Dependency control configuration
+ * @param {number} config.cmid Consentform course module ID
+ */
+export const init = ({cmid}) => {
+    const table = document.querySelector('#consentform_activitytable');
+    const checkboxes = Array.from(table.querySelectorAll('.selectcoursemodule'));
+    const saved = new Map(checkboxes.map(checkbox => [checkbox, checkbox.checked]));
+    const pending = new Map();
+    let saving = false;
 
-            instance.cmid = param.cmid;
+    const display = (checkbox, selected) => {
+        checkbox.checked = selected;
+        checkbox.closest('tr').dataset.consentformSelected = selected;
+    };
 
-            /**
-             * Response indicator
-             *
-             * @param {string} val
-             * @param {bool} checked
-             */
-             function response(val, checked) {
-                 if (checked) {
-                     $(":checkbox[value=" + val + "]").parent().parent().css("background-color", "lightgreen");
-                 } else {
-                     $(":checkbox[value=" + val + "]").parent().parent().css("background-color", "lightgrey");
-                 }
-             }
+    const savePending = async() => {
+        if (saving) {
+            return;
+        }
 
-           /**
-            * Make ajax call to setcontrol.php page to store if the activity shall be controlled by
-            * this consentform instance.
-            *
-            * @param {bool} ischecked
-            * @param {string} value
-            */
-            function transmitcheckboxclicked(ischecked, value) {
+        saving = true;
+        table.setAttribute('aria-busy', 'true');
+        try {
+            while (pending.size) {
+                const batch = new Map(pending);
+                pending.clear();
+                const changes = Object.fromEntries(Array.from(batch, ([checkbox, selected]) => [checkbox.value, selected]));
 
-                $.get(config.wwwroot + '/mod/consentform/setcontrol.php', {
-                    sesskey: config.sesskey,
-                    ischecked: encodeURI(ischecked),
-                    value: encodeURI(value),
-                    cmid: instance.cmid
-                    }, 'json').done(function(data) {
-                        if (data == 1 && ischecked) {
-                            response(value, 1);
-                        } else if (data == 2 && !ischecked) {
-                            response(value, 0);
-                        }
+                try {
+                    const response = await fetch(`${Config.wwwroot}/mod/consentform/setcontrol.php`, {
+                        method: 'POST',
+                        body: new URLSearchParams({cmid, sesskey: Config.sesskey, changes: JSON.stringify(changes)}),
                     });
+                    const result = await response.json();
+                    if (!response.ok || !result.states) {
+                        throw new Error(result.message || result.error || response.statusText);
+                    }
+                    for (const checkbox of batch.keys()) {
+                        saved.set(checkbox, result.states[checkbox.value]);
+                    }
+                } catch (error) {
+                    showException(error);
+                }
+                for (const checkbox of batch.keys()) {
+                    if (!pending.has(checkbox)) {
+                        display(checkbox, saved.get(checkbox));
+                    }
+                }
             }
+        } finally {
+            saving = false;
+            table.removeAttribute('aria-busy');
+        }
+    };
 
-           /**
-            * Calls ajax-call function if checkbox is clicked
-            */
-            function checkboxclicked() {
-                var ischecked = $(this).is(':checked');
-                var value = $(this).val();
-                transmitcheckboxclicked(ischecked, value);
-            }
-
-            $('.selectcoursemodule').on('click', checkboxclicked);
-
-         };
-
-        return instance;
-
+    for (const checkbox of checkboxes) {
+        display(checkbox, checkbox.checked);
+        checkbox.addEventListener('change', () => {
+            display(checkbox, checkbox.checked);
+            pending.set(checkbox, checkbox.checked);
+            savePending();
+        });
     }
-);
+
+    table.addEventListener('click', event => {
+        const link = event.target.closest('.co_all, .co_none, .co_section_all, .co_section_none');
+        if (!link) {
+            return;
+        }
+
+        event.preventDefault();
+        const section = Array.from(link.classList).find(name => name.startsWith('section'));
+        const selected = link.matches('.co_all, .co_section_all');
+        for (const checkbox of checkboxes) {
+            if (checkbox.disabled || checkbox.checked === selected || (section && !checkbox.classList.contains(section))) {
+                continue;
+            }
+
+            display(checkbox, selected);
+            pending.set(checkbox, selected);
+        }
+        if (pending.size) {
+            savePending();
+        }
+    });
+    table.style.visibility = 'visible';
+};

@@ -28,44 +28,77 @@ define('AJAX_SCRIPT', true);
 require_once(__DIR__ . '/../../config.php');
 require_once(dirname(__FILE__) . '/locallib.php');
 
-// Check access.
-if (!confirm_sesskey()) {
-    throw new moodle_exception('invalidsesskey', 'error');
+$cmidcontroller = required_param('cmid', PARAM_INT);
+[$course, $controller] = get_course_and_cm_from_cmid($cmidcontroller, 'consentform');
+require_login($course, false, $controller);
+require_sesskey();
+
+$context = $controller->context;
+require_capability('mod/consentform:submit', $context);
+if ($context->is_locked()) {
+    throw new moodle_exception('nopermissions', 'error', '', get_string('modulelistlinktext', 'mod_consentform'));
 }
 
-// Get the params.
-$ischecked = required_param('ischecked', PARAM_BOOL);  // Is the checkbox clicked or not?
-$cmidcontrolled = required_param('value', PARAM_INT);  // The ID of the dependent coursemodule.
-$cmidcontroller = required_param('cmid', PARAM_INT);  // The ID of this consentform module.
-
-$course = get_course_and_cm_from_cmid($cmidcontrolled)[0];
-
-require_course_login($course);
-
-// Update database entry.
-
-// Legend: $ret... 1 if db-entry was made, 2 if db-entry was removed (or not found), 3 if nothing was done.
-$ret = 3;
-if (is_numeric($cmidcontrolled)) {
-    if ($ischecked) {  // Checkbox is clicked.
-        // If NO db-entry yet make it.
-        if (!consentform_find_entry_availability($cmidcontrolled, $cmidcontroller)) {
-            if ($ok = consentform_make_entry_availability($course->id, $cmidcontrolled, $cmidcontroller)) {
-                $ret = 1;
-            } else {
-                $ret = 3;
-            }
-        }
-    } else { // Checkbox is deselected.
-        // If DB-entry exists remove it.
-        if (consentform_find_entry_availability($cmidcontrolled, $cmidcontroller)) {
-            if ($ok = consentform_delete_entry_availability($course->id, $cmidcontrolled, $cmidcontroller)) {
-                $ret = 2;
-            }
-        } else {
-            $ret = 3;
-        }
+// Accept individual changes from pages loaded before the batch controls were introduced.
+$submittedchanges = optional_param('changes', '', PARAM_RAW);
+$legacy = $submittedchanges === '';
+if ($legacy) {
+    $value = required_param('value', PARAM_INT);
+    $changes = [$value => required_param('ischecked', PARAM_BOOL)];
+} else {
+    $changes = json_decode($submittedchanges, true);
+    if (!is_array($changes)) {
+        throw new invalid_parameter_exception('Expected course module IDs and their selected states');
     }
 }
 
-echo $ret;
+$modules = get_fast_modinfo($course)->get_cms();
+foreach ($changes as $cmid => $selected) {
+    if (
+        !is_int($cmid) || !is_bool($selected) || !isset($modules[$cmid])
+        || $modules[$cmid]->modname === 'consentform' || !$modules[$cmid]->uservisible
+        || $modules[$cmid]->deletioninprogress || $modules[$cmid]->context->is_locked()
+    ) {
+        throw new invalid_parameter_exception('Invalid dependent course module');
+    }
+}
+
+$lock = \core\lock\lock_config::get_lock_factory('mod_consentform')->get_lock('dependencies:' . $course->id, 10);
+if (!$lock) {
+    throw new moodle_exception('locktimeout');
+}
+
+$states = [];
+$changed = false;
+$result = 3;
+try {
+    $transaction = $DB->start_delegated_transaction();
+    try {
+        foreach ($changes as $cmid => $selected) {
+            $state = consentform_find_entry_availability($cmid, $cmidcontroller);
+            if ($selected && $state === 0) {
+                consentform_make_entry_availability($course->id, $cmid, $cmidcontroller, false);
+                $state = 1;
+                $result = 1;
+                $changed = true;
+            } else if (!$selected && $state === 1) {
+                consentform_delete_entry_availability($course->id, $cmid, $cmidcontroller, false);
+                $state = 0;
+                $result = 2;
+                $changed = true;
+            }
+            $states[$cmid] = $state > 0;
+        }
+        $transaction->allow_commit();
+    } catch (Throwable $exception) {
+        $transaction->rollback($exception);
+    }
+
+    if ($changed) {
+        rebuild_course_cache($course->id, false);
+    }
+} finally {
+    $lock->release();
+}
+
+echo json_encode($legacy ? $result : ['states' => (object) $states]);

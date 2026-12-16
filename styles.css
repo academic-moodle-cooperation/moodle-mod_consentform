@@ -37,8 +37,27 @@
     margin-bottom: 0.5em;
 }
 
-.path-mod-consentform #mform1 .col-md-3 {
-    width: 10%;
+/* Activity settings share the locked completion warning. */
+#fitem_id_completedwarning > .col-form-label > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+    padding-inline-end: 0.5rem;
+}
+
+.consentform-participants .generaltable {
+    width: 100%;
+}
+
+.consentform-participants .generaltable td {
+    overflow-wrap: anywhere;
+}
+
+#consentform_activitytable tr[data-consentform-selected="true"] {
+    background-color: lightgreen;
+}
+
+#consentform_activitytable tr[data-consentform-selected="false"] {
+    background-color: lightgrey;
 }
 
 .path-mod-consentform #consentform_activitytable {

@@ -104,7 +104,6 @@ if ($nocompletion) {
 
             $jsparams = ['cmid' => $cm->id];
             $PAGE->requires->js_call_amd('mod_consentform/checkboxclicked', 'init', [$jsparams]);
-            $PAGE->requires->js_call_amd('mod_consentform/checkboxcontroller', 'init');
         }
     } else {  // If user has no right to submit.
         echo $OUTPUT->header();
