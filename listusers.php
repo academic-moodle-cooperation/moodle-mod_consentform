@@ -73,7 +73,7 @@ $event->trigger();
 $PAGE->set_url('/mod/consentform/listusers.php', ['id' => $cm->id]);
 $PAGE->set_title(format_string($consentform->name, true, ['context' => $context]));
 $PAGE->set_heading(format_string($course->fullname, true, ['context' => $coursecontext]));
-$PAGE->add_body_class('limitedwidth');
+$PAGE->add_body_class('consentform-participants');
 
 // Output starts here.
 consentform_showheaderwithoutintro($consentform->id);

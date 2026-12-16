@@ -30,6 +30,8 @@ use backup;
 use backup_controller;
 use backup_setting;
 use context_module;
+use core_availability\tree;
+use core_courseformat\formatactions;
 use restore_controller;
 use restore_dbops;
 use stdClass;
@@ -40,7 +42,7 @@ global $CFG;
 require_once($CFG->dirroot . '/backup/util/includes/backup_includes.php');
 require_once($CFG->dirroot . '/backup/util/includes/restore_includes.php');
 require_once($CFG->dirroot . '/course/modlib.php');
-require_once($CFG->dirroot . '/mod/consentform/lib.php');
+require_once($CFG->dirroot . '/mod/consentform/locallib.php');
 
 /**
  * Backup and restore tests for mod_consentform.
@@ -198,6 +200,67 @@ final class backup_restore_test extends advanced_testcase {
 
         $this->assertEquals(CONSENTFORM_STATUS_AGREED, $state->state);
         $this->assertNotEquals($consentform->cmid, $state->consentformcmid);
+    }
+
+    /**
+     * Repeated copies add editable dependencies and retain unrelated availability settings.
+     */
+    public function test_duplicate_keeps_copied_dependencies_editable(): void {
+        global $CFG, $DB;
+
+        $this->resetAfterTest(true);
+        $this->setAdminUser();
+        $CFG->enablecompletion = true;
+        $CFG->enableavailability = true;
+
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course(['enablecompletion' => COMPLETION_ENABLED]);
+        $form = $this->create_consentform($course);
+        $student = $generator->create_and_enrol($course, 'student');
+        $DB->insert_record('consentform_state', [
+            'consentformcmid' => $form->cmid,
+            'userid' => $student->id,
+            'state' => CONSENTFORM_STATUS_AGREED,
+            'timestamp' => time(),
+        ]);
+
+        $date = \availability_date\condition::get_json('>=', time());
+        $original = tree::get_root_json([$date], tree::OP_AND, false);
+        $page = $generator->create_module('page', [
+            'course' => $course->id,
+            'availability' => json_encode($original),
+        ]);
+        consentform_make_entry_availability($course->id, $page->cmid, $form->cmid);
+
+        $manualcompletion = \availability_completion\condition::get_json($form->cmid, COMPLETION_COMPLETE);
+        $manual = $generator->create_module('page', [
+            'course' => $course->id,
+            'availability' => json_encode(tree::get_root_json([$manualcompletion, $date], tree::OP_OR)),
+        ]);
+
+        $actions = formatactions::cm($course->id);
+        $firstcopy = $actions->duplicate($form->cmid);
+        $secondcopy = $actions->duplicate($form->cmid);
+
+        foreach ([$form->cmid, $firstcopy->id, $secondcopy->id] as $cmid) {
+            $this->assertSame(1, consentform_find_entry_availability($page->cmid, $cmid));
+        }
+        $this->assertSame(2, consentform_find_entry_availability($manual->cmid, $form->cmid));
+        foreach ([$firstcopy->id, $secondcopy->id] as $cmid) {
+            $this->assertFalse($DB->record_exists('consentform_state', ['consentformcmid' => $cmid]));
+            $this->assertSame(0, consentform_find_entry_availability($manual->cmid, $cmid));
+        }
+
+        $this->assertTrue(consentform_delete_entry_availability($course->id, $page->cmid, $firstcopy->id));
+        $this->assertSame(0, consentform_find_entry_availability($page->cmid, $firstcopy->id));
+        $this->assertSame(1, consentform_find_entry_availability($page->cmid, $secondcopy->id));
+
+        $this->assertTrue(consentform_delete_entry_availability($course->id, $page->cmid, $secondcopy->id));
+        $this->assertTrue(consentform_delete_entry_availability($course->id, $page->cmid, $form->cmid));
+        $this->assertJsonStringEqualsJsonString(
+            json_encode($original),
+            $DB->get_field('course_modules', 'availability', ['id' => $page->cmid], MUST_EXIST),
+        );
     }
 
     /**

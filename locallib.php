@@ -98,7 +98,7 @@ function consentform_generate_coursemodulestable_content($course, $cmidcontrolle
                     $cfcontrolled = consentform_find_entry_availability($cmidcontrolled, $cmidcontroller);
                     $checked = $cfcontrolled <= 0 ? 0 : 1;
                     $checkboxattributes = ['class' => "selectcoursemodule section$sectioni"];
-                    if ($cfcontrolled == 2 || $cfcontrolled == -1 || $locked) {
+                    if ($cfcontrolled == 2 || $cfcontrolled == -1 || $locked || $cminfo->context->is_locked()) {
                         $checkboxattributes['disabled'] = "disabled";
                     }
                     $cell = new html_table_cell(
@@ -452,56 +452,36 @@ function consentform_render_coursemodulestable(html_table $table, $printfooter =
 }
 
 /**
- * Find consentform completion entry in availability of course_module
+ * Determine how a consentform completion condition is used by a dependent activity.
  *
- * @param int $cmidcontrolled  course module id of this consentform instance
- * @param int $cmidcontroller  id of course module which relies on this consentform instance
- * @return bool $ret 0...not found, 1...consentform entry found, 2...consent form entries not the only ones
- * @throws dml_exception
+ * @param int $cmidcontrolled ID of the dependent course module
+ * @param int $cmidcontroller ID of the consentform course module
+ * @return int 0 if absent, 1 if editable, 2 if otherwise protected, -1 if negated
  */
-function consentform_find_entry_availability($cmidcontrolled, $cmidcontroller) {
+function consentform_find_entry_availability($cmidcontrolled, $cmidcontroller): int {
     global $DB;
 
-    $ret = 0;
-    if ($availability = $DB->get_field('course_modules', 'availability', ['id' => $cmidcontrolled])) {
-        $availability = json_decode($availability ?? '');
-        if (isset($availability->c) && isset($availability->op)) {
-            if (count($availability->c) > 0) {
-                $condition = $availability->c[0];
-            } else {
-                return $ret;
-            }
-            // Genuine consentform condition?
-            if (isset($condition->type) && $condition->type == 'completion' && $availability->op == "&") {
-                if ($condition->cm == $cmidcontroller) {
-                    // If not all conditions are consentform conditions return 2.
-                    if (consentform_find_entry_availability_notconsentform($availability->c, $cmidcontroller)) {
-                        $ret = 2;
-                    } else {
-                        $ret = 1;
-                    }
-                }
-            }
-            // Negative user entry?
-            if (isset($condition->type) && $condition->type == 'completion' && $availability->op == "!&") {
-                if ($condition->cm == $cmidcontroller) {
-                    $ret = -1;
-                }
-            }
-            // Otherwise user condition anywhere in availability?
-            if (!$ret) {
-                if (consentform_find_entry_availability_anywhere($availability->c, $cmidcontroller)) {
-                    // If all conditions are consentform conditions it is ok.
-                    if (consentform_find_entry_availability_notconsentform($availability->c, $cmidcontroller)) {
-                        $ret = 2;
-                    } else {
-                        $ret = 1;
-                    }
-                }
-            }
-        }
+    $availability = json_decode((string) $DB->get_field('course_modules', 'availability', ['id' => $cmidcontrolled]));
+    if (empty($availability->c) || !consentform_find_entry_availability_anywhere($availability->c, $cmidcontroller)) {
+        return 0;
     }
-    return $ret;
+
+    $first = $availability->c[0];
+    if (
+        $availability->op === \core_availability\tree::OP_NOT_AND
+        && ($first->type ?? '') === 'completion'
+        && $first->cm == $cmidcontroller
+    ) {
+        return -1;
+    }
+
+    if (
+        !consentform_remove_availability_condition($availability, $cmidcontroller)
+        || consentform_find_entry_availability_anywhere($availability->c, $cmidcontroller)
+    ) {
+        return 2;
+    }
+    return 1;
 }
 
 /**
@@ -514,7 +494,7 @@ function consentform_find_entry_availability($cmidcontrolled, $cmidcontroller) {
  */
 function consentform_find_entry_availability_anywhere($conditions, $cmidcontroller) {
     foreach ($conditions as $condition) {
-        if (isset($condition->c)) { // If condition list.
+        if (isset($condition->c)) {
             if (consentform_find_entry_availability_anywhere($condition->c, $cmidcontroller)) {
                 return true;
             }
@@ -531,52 +511,24 @@ function consentform_find_entry_availability_anywhere($conditions, $cmidcontroll
 }
 
 /**
- * Find entry anywhere in availability of course module which is not a consentform condition (recursive)
- *
- * @param array $conditions condition or condition list of availability
- * @param int $cmidcontroller  id of course module which relies on this consentform instance
- * @return bool returns true if such an entry was found
- * @throws dml_exception
- */
-function consentform_find_entry_availability_notconsentform($conditions, $cmidcontroller) {
-    foreach ($conditions as $condition) {
-        if (isset($condition->c)) { // If condition list.
-            if (consentform_find_entry_availability_notconsentform($condition->c, $cmidcontroller)) {
-                return true;
-            }
-        } else {
-            if ($condition->type == 'completion') {
-                if ($condition->cm != $cmidcontroller) {
-                    if (!get_coursemodule_from_id('consentform', $condition->cm)) {
-                        return true;
-                    }
-                }
-            } else {
-                return true;
-            }
-        }
-    }
-
-    return false;
-}
-
-/**
  * Insert condition entry in course_module x
  *
  * @param int $courseid        id of this course
  * @param int $cmidcontrolled  id of course module which relies on this CF instance
  * @param int $cmidcontroller  course module id of this CF instance
+ * @param bool $rebuildcache Whether to rebuild the course cache immediately
  * @return bool
  * @throws dml_exception
  */
-function consentform_make_entry_availability($courseid, $cmidcontrolled, $cmidcontroller) {
+function consentform_make_entry_availability($courseid, $cmidcontrolled, $cmidcontroller, bool $rebuildcache = true) {
     global $DB;
 
-    $availabilityjsonstring = $DB->get_field('course_modules', 'availability', ['id' => $cmidcontrolled]);
+    $params = ['id' => $cmidcontrolled, 'course' => $courseid];
+    $availabilityjsonstring = $DB->get_field('course_modules', 'availability', $params);
     if ($availabilityjsonstring == '{"op":"&","c":[],"showc":[]}') {
         $availabilityjsonstring = "";
     }
-    $availabilityold = json_decode($availabilityjsonstring ?? '');
+    $availabilityold = json_decode((string) $availabilityjsonstring);
     $availabilitynew = new stdClass();
     $availabilitynew->op = "&";
     $availabilitynew->c = [];
@@ -592,8 +544,10 @@ function consentform_make_entry_availability($courseid, $cmidcontrolled, $cmidco
         $availabilitynew->showc[] = true;
     }
     $availabilityjsonstring = json_encode($availabilitynew);
-    $DB->set_field('course_modules', 'availability', $availabilityjsonstring, ['id' => $cmidcontrolled]);
-    rebuild_course_cache($courseid, false);
+    $DB->set_field('course_modules', 'availability', $availabilityjsonstring, $params);
+    if ($rebuildcache) {
+        rebuild_course_cache($courseid, false);
+    }
 
     return true;
 }
@@ -604,85 +558,79 @@ function consentform_make_entry_availability($courseid, $cmidcontrolled, $cmidco
  * @param int $courseid        id of this course
  * @param int $cmidcontrolled  id of course module which relies on this CF instance
  * @param int $cmidcontroller  course module id of this CF instance
+ * @param bool $rebuildcache Whether to rebuild the course cache immediately
  * @return bool
  * @throws dml_exception
  */
-function consentform_delete_entry_availability($courseid, $cmidcontrolled, $cmidcontroller) {
+function consentform_delete_entry_availability($courseid, $cmidcontrolled, $cmidcontroller, bool $rebuildcache = true): bool {
     global $DB;
 
-    $availabilityjsonstring = $DB->get_field('course_modules', 'availability', ['id' => $cmidcontrolled]);
-    $availability = json_decode($availabilityjsonstring ?? '');
-    $found = false;
-    if (isset($availability->c)) {
-        $conditionslength = count($availability->c);
-        if ($conditionslength == 1) { // If it is the only condition.
-            $condition = $availability->c[0];
-            if (isset($condition->type) && $condition->type == 'completion') {
-                if ($condition->cm == $cmidcontroller) {
-                    $availabilityjsonstring = null;
-                    $found = true;
-                }
-            }
-        } else if ($conditionslength == 2) { // There have been conditions before.
-            $condition = $availability->c[0];
-            if (isset($condition->type) && $condition->type == 'completion') {  // Do only if first condition is CF.
-                if ($condition->cm == $cmidcontroller) {
-                    // The second condition(list) will remain.
-                    $subcondition = $availability->c[1];
-                    // Sanitize showc or show if conditionlist.
-                    if (isset($subcondition->op) && ($subcondition->op == "&" || $subcondition->op == "!|")) {
-                        // No showc.
-                        if (!isset($subcondition->showc) || count($subcondition->showc) != count($subcondition->c)) {
-                            $subcondition->showc = [];
-                            foreach ($subcondition->c as $c) {
-                                $subcondition->showc[] = true;
-                            }
-                        }
-                        $diffshowc = count($subcondition->showc) - count($subcondition->c);
-                        if ($diffshowc > 0) { // Too many showc.
-                            for ($i = 0; $i < $diffshowc; $i++) {
-                                array_pop($subcondition->showc);
-                            }
-                        } else if ($diffshowc < 0) { // Not enough showc.
-                            for ($i = 0; $i < $diffshowc; $i++) {
-                                $subcondition->showc[] = true;
-                            }
-                        }
-                        $availabilityjsonstring = json_encode($subcondition);
-                    } else if (isset($subcondition->op)) { // If OR: Check show.
-                        if (!isset($subcondition->show)) {
-                            $subcondition->show = true;
-                        }
-                        $availabilityjsonstring = json_encode($subcondition);
-                    } else { // Second condition is not a list.
-                        $newcondition = new stdClass();
-                        $newcondition->op = "&";
-                        $newcondition->c = [$subcondition];
-                        $newcondition->showc = [true];
-                        $availabilityjsonstring = json_encode($newcondition);
-                    }
-                    $found = true;
-                }
-            }
-        } else if ($conditionslength > 2) { // There have been conditions before.
-            $condition = $availability->c[0];
-            if (isset($condition->type) && $condition->type == 'completion') {
-                if ($condition->cm == $cmidcontroller) {
-                    array_shift($availability->c);
-                    array_shift($availability->showc);
-                    $availabilityjsonstring = json_encode($availability);
-                    $found = true;
-                }
-            }
-        }
-    }
-    if ($found) {
-        $DB->set_field('course_modules', 'availability', $availabilityjsonstring, ['id' => $cmidcontrolled]);
-        rebuild_course_cache($courseid, false);
-        return true;
-    } else {
+    $params = ['id' => $cmidcontrolled, 'course' => $courseid];
+    $availability = json_decode((string) $DB->get_field('course_modules', 'availability', $params));
+    if (!$availability || !consentform_remove_availability_condition($availability, $cmidcontroller)) {
         return false;
     }
+
+    while (
+        $availability->op === \core_availability\tree::OP_AND
+        && count($availability->c) === 1
+        && ($availability->showc[0] ?? false)
+        && isset($availability->c[0]->op)
+    ) {
+        // Unwrap a previously nested root while retaining its original visibility settings.
+        $group = $availability->c[0];
+        $availability = isset($group->showc) || isset($group->show)
+            ? $group
+            : \core_availability\tree::get_root_json($group->c, $group->op);
+    }
+    $DB->set_field('course_modules', 'availability', $availability->c ? json_encode($availability) : null, $params);
+    if ($rebuildcache) {
+        rebuild_course_cache($courseid, false);
+    }
+    return true;
+}
+
+/**
+ * Remove agreement requirements reached through conjunctions, preserving the other branches.
+ *
+ * @param stdClass $group Availability group to modify
+ * @param int $cmidcontroller Course module ID of the controlling consentform
+ * @return bool Whether a requirement was removed
+ */
+function consentform_remove_availability_condition(stdClass $group, int $cmidcontroller): bool {
+    if (($group->op ?? null) !== \core_availability\tree::OP_AND) {
+        return false;
+    }
+
+    $removed = false;
+    foreach ($group->c as $index => $condition) {
+        if (isset($condition->c)) {
+            if (!consentform_remove_availability_condition($condition, $cmidcontroller)) {
+                continue;
+            }
+            $removed = true;
+            if ($condition->c) {
+                continue;
+            }
+        } else if (
+            ($condition->type ?? '') !== 'completion'
+            || (int) $condition->cm !== $cmidcontroller
+            || (int) $condition->e !== EXPECTEDCOMPLETIONVALUE
+        ) {
+            continue;
+        }
+        unset($group->c[$index], $group->showc[$index]);
+        $removed = true;
+    }
+
+    if ($removed) {
+        $group->c = array_values($group->c);
+        if (isset($group->showc)) {
+            $group->showc = array_values($group->showc);
+        }
+    }
+
+    return $removed;
 }
 
 /**
@@ -1074,7 +1022,7 @@ function consentform_display_participants($listusers, $cmid, $sortkey, $sortorde
             ['class' => 'alert-warning', 'style' => 'margin-top:0.5em;']
         );
     } else {
-        $html = html_writer::table($table);
+        $html = html_writer::div(html_writer::table($table), 'table-responsive');
     }
 
     return $html;
