@@ -56,36 +56,33 @@ class consentform_export {
     }
 
     /**
-     * Generate the file and fill it with data.
+     * Build the participant CSV using Moodle's field and spreadsheet escaping.
      *
-     * @throws \coding_exception
+     * @return \csv_export_writer The CSV ready to download
      */
-    public function print_file() {
-        global $USER;
+    public function get_csv_writer(): \csv_export_writer {
+        global $CFG;
+        require_once($CFG->libdir . '/csvlib.class.php');
 
-        $export = new \mod_consentform\mtablepdf(array_fill(0, 5, ['mode' => 'Fixed', 'value' => 20]));
-
-        // Set document information.
-        $export->SetCreator('MOODLE');
-        $export->SetAuthor(fullname($USER));
-        $export->set_outputformat(4);
-
-        $titles = [
+        $writer = new \csv_export_writer('semicolon', '"', 'text/csv');
+        $writer->filename = clean_filename($this->filename . '.csv');
+        $writer->add_data([
             get_string('lastname'),
             get_string('firstname'),
             get_string('email'),
             get_string('timestamp', 'consentform'),
             get_string('status'),
-        ];
-
-        // Title row.
-        $export->set_titles($titles);
-
+        ]);
         foreach ($this->contentrows as $row) {
-            $export->add_row($row);
+            $writer->add_data($row);
         }
+        return $writer;
+    }
 
-        // Generate the export file.
-        $export->generate($this->filename);
+    /**
+     * Send the CSV as a download.
+     */
+    public function print_file() {
+        $this->get_csv_writer()->download_file();
     }
 }

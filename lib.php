@@ -175,7 +175,6 @@ function consentform_update_instance(stdClass $consentform, mod_consentform_mod_
     global $DB;
 
     $consentform->timemodified = time();
-    $consentform->completionunlocked = false;
     $consentform->id = $consentform->instance;
     if (property_exists($consentform, 'completionagree')) {
         $consentform->completionagree = empty($consentform->completionagree) ? 0 : 1;
@@ -187,15 +186,8 @@ function consentform_update_instance(stdClass $consentform, mod_consentform_mod_
         }
     }
 
-    $consentformdb = $DB->get_record('consentform', ["id" => $consentform->id]);
-    if ($consentformdb->usegrade != $consentform->usegrade) {
-        if ($consentform->usegrade) {
-            consentform_grade_item_update($consentform);
-            consentform_usegradechange_writegrades($consentform);
-        } else {
-            consentform_grade_item_delete($consentform);
-        }
-    }
+    $consentformdb = $DB->get_record('consentform', ['id' => $consentform->id], '*', MUST_EXIST);
+    $consentform->usegrade = $consentform->usegrade ?? $consentformdb->usegrade;
 
     $consentform->confirmationtext = $consentform->confirmationtext_editor['text'];
 
@@ -221,6 +213,13 @@ function consentform_update_instance(stdClass $consentform, mod_consentform_mod_
     }
 
     $result = $DB->update_record('consentform', $consentform);
+    if ($result) {
+        if (!empty($consentform->usegrade) && empty($consentformdb->usegrade)) {
+            consentform_update_grades($consentform);
+        } else {
+            consentform_grade_item_update($consentform);
+        }
+    }
 
     return $result;
 }
@@ -250,7 +249,7 @@ function consentform_delete_instance($id) {
     $DB->delete_records('consentform', ['id' => $consentform->id]);
     $DB->delete_records('consentform_state', ['consentformcmid' => $cm->id]);
 
-    consentform_grade_item_update($consentform);
+    consentform_grade_item_delete($consentform);
 
     rebuild_course_cache($consentform->course, false);
 
@@ -324,12 +323,16 @@ function mod_consentform_get_completion_active_rule_descriptions($cm) {
  * Needed by grade_update_mod_grades().
  *
  * @param stdClass $consentform instance object with extra cmidnumber and modname property
- * @param grade_item $grades reset grades in the gradebook
- * @return void
+ * @param array|string|null $grades Grades to write or 'reset' to clear the grades
+ * @return int Grade update result
  */
 function consentform_grade_item_update(stdClass $consentform, $grades = null) {
     global $CFG;
     require_once($CFG->libdir . '/gradelib.php');
+
+    if (empty($consentform->usegrade)) {
+        return consentform_grade_item_delete($consentform);
+    }
 
     $item = [];
     $item['itemname'] = clean_param($consentform->name, PARAM_NOTAGS);
@@ -342,7 +345,7 @@ function consentform_grade_item_update(stdClass $consentform, $grades = null) {
         $grades = null;
     }
 
-    grade_update(
+    return grade_update(
         'mod/consentform',
         $consentform->course,
         'mod',
@@ -358,7 +361,7 @@ function consentform_grade_item_update(stdClass $consentform, $grades = null) {
  * Delete grade item for given consentform instance
  *
  * @param stdClass $consentform instance object
- * @return grade_item
+ * @return int Grade update result
  */
 function consentform_grade_item_delete($consentform) {
     global $CFG;
@@ -385,41 +388,33 @@ function consentform_grade_item_delete($consentform) {
  * @param int $userid update grade of specific user only, 0 means all participants
  * @throws coding_exception
  */
-function consentform_update_grades(stdClass $consentform, $userid = 0) {
-    global $CFG, $DB;
-    require_once($CFG->libdir . '/gradelib.php');
+function consentform_update_grades(stdClass $consentform, $userid = 0): void {
+    global $DB;
 
-    // Populate array of grade objects indexed by userid.
-    $grades = [];
-
-    grade_update('mod/consentform', $consentform->course, 'mod', 'consentform', $consentform->id, 0, $grades);
-}
-
-/**
- * Set user's grade according to reaction
- *
- * @param object $consentform
- * @param int $userid
- * @param bool $agreed
- * @return false|void
- */
-function consentform_set_user_grade($consentform, $userid, $agreed = true) {
-    if ($userid) {
-        $grade = new stdClass();
-        $grade->userid = $userid;
-        if ($agreed) {
-            $grade->rawgrade = 1;
-        } else {
-            $grade->rawgrade = 0;
-        }
-        $time = time();
-        $grade->dategraded = $time;
-        $grade->datesubmitted = $time;
-
-        return consentform_grade_item_update($consentform, $grade);
-    } else {
-        return false;
+    if (empty($consentform->usegrade)) {
+        return;
     }
+
+    $cm = get_coursemodule_from_instance('consentform', $consentform->id, $consentform->course, false, MUST_EXIST);
+    $conditions = ['consentformcmid' => $cm->id];
+    if ($userid) {
+        $conditions['userid'] = $userid;
+    }
+    $grades = [];
+    $responses = $DB->get_records('consentform_state', $conditions, '', 'id, userid, state, timestamp');
+    foreach ($responses as $response) {
+        $grades[$response->userid] = [
+            'userid' => $response->userid,
+            'rawgrade' => (int) $response->state === CONSENTFORM_STATUS_AGREED ? GRADEVALUETOWRITE : 0,
+            'datesubmitted' => $response->timestamp,
+            'dategraded' => $response->timestamp,
+        ];
+    }
+    if ($userid && !$grades) {
+        $grades[$userid] = ['userid' => $userid, 'rawgrade' => null];
+    }
+
+    consentform_grade_item_update($consentform, $grades);
 }
 
 /**
@@ -442,18 +437,24 @@ function consentform_reset_course_form_definition(&$mform) {
  * @throws dml_exception
  */
 function consentform_reset_userdata($data) {
-    global $DB;
+    global $CFG, $DB;
 
     $componentstr = get_string('modulenameplural', 'consentform');
     $status = [];
 
     if (!empty($data->reset_consentform)) {
-        $consentformmoduleid = $DB->get_field('modules', 'id', ['name' => 'consentform']);
-        $cms = $DB->get_records('course_modules', ['course' => $data->courseid, 'module' => $consentformmoduleid]);
-        foreach ($cms as $cm) {
+        require_once($CFG->libdir . '/completionlib.php');
+
+        $course = get_course($data->courseid);
+        $completion = new completion_info($course);
+        $modinfo = get_fast_modinfo($course);
+        foreach ($modinfo->get_instances_of('consentform') as $cm) {
             $DB->delete_records('consentform_state', ['consentformcmid' => $cm->id]);
-            $consentform = $DB->get_record('consentform', ['id' => $cm->instance], '*');
-            consentform_grade_item_delete($consentform);
+            $consentform = $cm->get_instance_record();
+            consentform_grade_item_update($consentform, 'reset');
+            if ($completion->is_enabled($cm)) {
+                $completion->reset_all_state($cm);
+            }
         }
         $status[] = ['component' => $componentstr, 'item' => get_string('resetok', 'consentform'), 'error' => false];
     }
