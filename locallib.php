@@ -659,18 +659,12 @@ function consentform_save_agreement($status, $userid, $cmid) {
         $DB->insert_record('consentform_state', $record);
     }
 
-    consentform_update_completionstate($cmid, $status);
+    consentform_update_completionstate($cmid, $status, $userid);
 
     $instanceid = $DB->get_field('course_modules', 'instance', ['id' => $cmid]);
     $consentform = $DB->get_record('consentform', ['id' => $instanceid]);
 
-    if ($consentform->usegrade) {
-        if ($status == CONSENTFORM_STATUS_AGREED) {
-            consentform_set_user_grade($consentform, $userid, GRADEVALUETOWRITE);
-        } else {
-            consentform_set_user_grade($consentform, $userid, null);
-        }
-    }
+    consentform_update_grades($consentform, $userid);
 
     return true;
 }
@@ -696,29 +690,6 @@ function consentform_completionstate_record($id, $userid, $agreed, $cmid) {
     $record->timestamp = time();
 
     return $record;
-}
-
-/**
- * Enter grade value for all agreements when usegrade has been switched on.
- *
- * @param object $consentform data of mod_form
- * @return bool
- * @throws dml_exception
- */
-function consentform_usegradechange_writegrades($consentform) {
-    global $DB;
-
-    $records = $DB->get_records(
-        'consentform_state',
-        ["consentformcmid" => $consentform->coursemodule, "state" => CONSENTFORM_STATUS_AGREED]
-    );
-    foreach ($records as $record) {
-        consentform_set_user_grade($consentform, $record->userid, GRADEVALUETOWRITE);
-    }
-
-    rebuild_course_cache($consentform->course, false);
-
-    return true;
 }
 
 /**

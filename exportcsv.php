@@ -61,12 +61,11 @@ foreach ($listusers as $record) {
             $record->state = get_string("noaction", "consentform");
     }
     $csvrow = [
-        get_string('lastname') => $record->lastname,
-        get_string('firstname') => $record->firstname,
-        get_string('email') => $record->email,
-        get_string('timestamp', 'consentform') =>
-            $record->timestamp != CONSENTFORM_NOTIMESTAMP ? userdate($record->timestamp) : CONSENTFORM_NOTIMESTAMP,
-        get_string('state') => $record->state,
+        $record->lastname,
+        $record->firstname,
+        $record->email,
+        $record->timestamp != CONSENTFORM_NOTIMESTAMP ? userdate($record->timestamp) : CONSENTFORM_NOTIMESTAMP,
+        $record->state,
     ];
     $csvrows[] = $csvrow;
 } // End loop records.

@@ -111,3 +111,29 @@ Feature: A consentform can be completed when a student gives the required respon
     And I press "I do not agree"
     And I am on the "Course 1" "course" page logged in as "teacher1"
     Then "Student 1" user has completed "consentform - Refusal completion" activity
+
+  @javascript @consentform_recalculate_completion
+  Scenario: Changing the response rule to agreement recalculates a prior refusal.
+    Given the following config values are set as admin:
+      | config      | value    |
+      | texteditors | textarea |
+    And I log in as "teacher1"
+    And I add a consentform activity to course "Course 1" section "1" and I fill the form with:
+      | Name                                | Consent terms       |
+      | Consentform text to agree to        | Consent form text   |
+      | Label Agreement Button              | I agree             |
+      | Label Refusal Button                | I do not agree      |
+      | optionrefuse                        | 1                   |
+      | Add requirements                    | 1                   |
+      | Agree to or refuse the consent form | 1                   |
+    And I am on the "Consent terms" "consentform activity" page logged in as "student1"
+    And I press "I do not agree"
+    And I am on the "Course 1" "course" page logged in as "teacher1"
+    And "Student 1" user has completed "Consent terms" activity
+    When I am on the "Consent terms" "consentform activity editing" page
+    And I expand all fieldsets
+    And I press "Unlock completion settings"
+    And I set the field "Agree to or refuse the consent form" to "0"
+    And I set the field "Agree to the consent form" to "1"
+    And I press "Save and return to course"
+    Then "Student 1" user has not completed "Consent terms" activity

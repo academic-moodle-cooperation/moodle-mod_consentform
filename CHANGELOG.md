@@ -6,6 +6,10 @@ Unreleased
 * [FIXED] Keep copied consent dependencies editable alongside other prerequisites.
 * [FIXED] Keep dependency selections and row colours in sync after rapid bulk changes.
 * [FIXED] Prevent overlapping completion labels and clipped status text in the consent report.
+* [FIXED] Recalculate completion when consent requirements change and when course consent responses are reset.
+* [FIXED] Remove nested consent dependencies while retaining other access restrictions.
+* [FIXED] Quote CSV fields containing separators, quotes, or line breaks.
+* [FIXED] Synchronize consent grade item names and preserve configured grading when rebuilding or resetting the gradebook.
 
 5.2.0 (2026-05-12)
 ------------------
