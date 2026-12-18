@@ -34,17 +34,18 @@ Feature: A consentform can be completed when a student gives the required respon
     And the field "Agree to the consent form" matches value "1"
 
   @javascript
-  Scenario: Agreeing to a consentform completes the activity by default.
-    Given I log in as "teacher1"
-    And I add a consentform activity to course "Course 1" section "1" and I fill the form with:
-      | Name                         | consentform - Default agreement completion |
-      | Consentform text to agree to | consentform text                           |
-      | Label Agreement Button       | I agree                                    |
-    Then "Student 1" user has not completed "consentform - Default agreement completion" activity
-    When I am on the "consentform - Default agreement completion" "consentform activity" page logged in as "student1"
-    And I press "I agree"
+  Scenario: Agreeing shows a confirmation and completes the activity by default
+    Given the following "activities" exist:
+      | activity    | name                  | course | completion | confirmationtext                       |
+      | consentform | Participation consent | C1     | 2          | Please read these participation terms. |
     And I am on the "Course 1" "course" page logged in as "teacher1"
-    Then "Student 1" user has completed "consentform - Default agreement completion" activity
+    And "Student 1" user has not completed "Participation consent" activity
+    And I am on the "Participation consent" "consentform activity" page logged in as "student1"
+    And I should see "Please read these participation terms."
+    When I press "Agree"
+    Then I should see "AGREED to this consentform statement."
+    And I am on the "Course 1" "course" page logged in as "teacher1"
+    And "Student 1" user has completed "Participation consent" activity
 
   @javascript
   Scenario: Refusing a consentform does not complete the activity by default.

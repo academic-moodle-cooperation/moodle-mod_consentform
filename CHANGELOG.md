@@ -1,8 +1,9 @@
 CHANGELOG
 =========
 
-Unreleased
-----------
+5.3.0 (2026-12-07)
+------------------
+* Moodle 5.3 compatible version
 * [FIXED] Keep copied consent dependencies editable alongside other prerequisites.
 * [FIXED] Keep dependency selections and row colours in sync after rapid bulk changes.
 * [FIXED] Prevent overlapping completion labels and clipped status text in the consent report.
