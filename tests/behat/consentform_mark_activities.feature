@@ -1,69 +1,84 @@
 @mod @mod_consentform @amc
-Feature: In a course, a teacher should be able to add the control of an activity to this consentform module
-    In order to add an activity control
-    As a teacher
-    I need to be able to add the activity to this consentform instance.
+Feature: Managing activity dependencies from a consent form
 
-  @javascript
-  Scenario: Add a consentform and a quiz instance to the course
+  Background:
     Given the following config values are set as admin:
-      | config           | value |
-      | enablecompletion | 1     |
+      | enablecompletion   | 1 |
+      | enableavailability | 1 |
     And the following "courses" exist:
-      | fullname | shortname | category | groupmode | enablecompletion | showcompletionconditions |
-      | Course 1 | C1        | 0        | 0         | 1                | 1                        |
+      | fullname  | shortname | enablecompletion |
+      | Workshops | C1        | 1                |
     And the following "users" exist:
-      | username | firstname | lastname | email                |
-      | teacher1 | Teacher   | 1        | teacher1@teacher.com |
+      | username |
+      | teacher1 |
+      | student1 |
     And the following "course enrolments" exist:
       | user     | course | role           |
       | teacher1 | C1     | editingteacher |
-    When I log in as "teacher1"
-    And I add a consentform activity to course "Course 1" section "1" and I fill the form with:
-      | Name                         | My consent form |
-      | Consentform text to agree to | Text.....      |
-    And I add a quiz activity to course "Course 1" section "1" and I fill the form with:
-      | Name        | Test quiz name        |
-      | Description | Test quiz description |
-    And I add a "True/False" question to the "Test quiz name" quiz with:
-      | Question name                      | First question                          |
-      | Question text                      | Answer the first question               |
-      | General feedback                   | Thank you, this is the general feedback |
-      | Correct answer                     | False                                   |
-      | Feedback for the response 'True'.  | So you think it is true                 |
-      | Feedback for the response 'False'. | So you think it is false                |
-    When I am on "Course 1" course homepage
-    And I am on the "My consent form" "Consentform activity" page
+      | student1 | C1     | student        |
+    And the following "activities" exist:
+      | activity    | name           | course | section | completion | nocoursemoduleslist |
+      | consentform | Workshop terms | C1     | 1       | 2          | 0                   |
+      | quiz        | Workshop quiz  | C1     | 1       | 0          |                     |
+      | page        | Workshop guide | C1     | 1       | 0          |                     |
+
+  @javascript
+  Scenario: Administration lists eligible activities and links to their settings
+    When I am on the "Workshop terms" "consentform activity" page logged in as "teacher1"
+    And "Define dependencies" "link" should exist in the "region-main" "region"
+    And I select "Administration" from secondary navigation
+    And I should see "Mark all the activities or resources in the list"
+    And ".selectcoursemodule:enabled" "css_element" should exist in the "Workshop quiz" "table_row"
+    And ".selectcoursemodule:enabled" "css_element" should exist in the "Workshop guide" "table_row"
+    And I click on "Workshop quiz" "link" in the "Workshop quiz" "table_row"
+    Then the field "Name" matches value "Workshop quiz"
+    And "Save and return to course" "button" should exist
+
+  Scenario: Hiding the dependency list keeps existing restrictions in place
+    Given the page "Workshop guide" has a "agreement" restriction from the consent form "Workshop terms"
+    When I am on the "Workshop terms" "consentform activity editing" page logged in as "teacher1"
+    And I set the field "No course module list" to "1"
+    And I press "Save and return to course"
+    And I am on the "Workshop terms" "consentform activity" page
+    And "Define dependencies" "link" should not exist in the "region-main" "region"
+    And "Administration" "link" should not exist in the ".secondary-navigation" "css_element"
+    And I should see "This instance of consentform shows no course module list to configure dependencies"
+    And I follow "Link to the module settings"
+    And the field "No course module list" matches value "1"
+    And I am on the "C1" "course" page logged in as "student1"
+    Then I should see "Not available unless" in the "Workshop guide" "core_availability > Activity availability"
+    And "Workshop guide" "link" should not exist in the "Workshop guide" "activity"
+
+  @javascript
+  Scenario: Clearing a quiz dependency restores learner access
+    Given the quiz "Workshop quiz" has a "agreement" restriction from the consent form "Workshop terms"
+    When I am on the "Workshop terms" "consentform activity" page logged in as "teacher1"
     And I follow "Define dependencies"
-    Then I should see "Test quiz name"
-    And I click on "selectcoursemodule[]" "checkbox"
-    When I am on "Course 1" course homepage
+    And ".selectcoursemodule:checked:enabled" "css_element" should exist in the "Workshop quiz" "table_row"
+    And I click on ".selectcoursemodule" "css_element" in the "Workshop quiz" "table_row"
+    And I wait until "#consentform_activitytable[aria-busy]" "css_element" does not exist
+    And I reload the page
+    And ".selectcoursemodule:not(:checked):enabled" "css_element" should exist in the "Workshop quiz" "table_row"
+    And I am on the "C1" "course" page logged in as "student1"
+    Then "Workshop quiz" "link" should exist in the "Workshop quiz" "activity"
+    And I should not see "Not available unless" in the "Workshop quiz" "activity"
+
+  @javascript
+  Scenario: Selecting a quiz dependency restricts learner access
+    When I am on the "Workshop terms" "consentform activity" page logged in as "teacher1"
+    And I follow "Define dependencies"
+    And ".selectcoursemodule:not(:checked):enabled" "css_element" should exist in the "Workshop quiz" "table_row"
+    And I click on ".selectcoursemodule" "css_element" in the "Workshop quiz" "table_row"
+    And I wait until "#consentform_activitytable[aria-busy]" "css_element" does not exist
+    And I reload the page
+    And ".selectcoursemodule:checked:enabled" "css_element" should exist in the "Workshop quiz" "table_row"
+    And I am on the "C1" "course" page logged in as "student1"
+    And "Workshop quiz" "link" should not exist in the "Workshop quiz" "activity"
     Then I should see "Not available unless:"
 
   @javascript
   Scenario: Deselect all dependencies immediately after selecting all
-    Given the following config values are set as admin:
-      | config           | value    |
-      | enablecompletion | 1        |
-      | texteditors      | textarea |
-    And the following "courses" exist:
-      | fullname | shortname | category | enablecompletion |
-      | Course 1 | C1        | 0        | 1                |
-    And the following "activities" exist:
-      | activity | course | name        | content     |
-      | page     | C1     | First page  | First page  |
-      | page     | C1     | Second page | Second page |
-    And the following "users" exist:
-      | username | firstname | lastname |
-      | teacher1 | Test      | Teacher  |
-    And the following "course enrolments" exist:
-      | user     | course | role           |
-      | teacher1 | C1     | editingteacher |
-    And I log in as "teacher1"
-    And I add a consentform activity to course "Course 1" section "1" and I fill the form with:
-      | Name                         | Consent to continue |
-      | Consentform text to agree to | Please agree.       |
-    And I am on the "Consent to continue" "Consentform activity" page
+    Given I am on the "Workshop terms" "consentform activity" page logged in as "teacher1"
     And I follow "Define dependencies"
     And I click on "#consentform_activitytable .co_all" "css_element"
     And I wait until "#consentform_activitytable[aria-busy]" "css_element" does not exist
