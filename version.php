@@ -29,8 +29,8 @@
 defined('MOODLE_INTERNAL') || die();
 
 $plugin->component = 'mod_consentform';
-$plugin->version = 2026051200;
-$plugin->release = 'v5.2.0';
-$plugin->requires = 2026042000;
+$plugin->version = 2026120700;
+$plugin->release = 'v5.3.0';
+$plugin->requires = 2026100500;
 $plugin->maturity = MATURITY_STABLE;
 $plugin->cron = 0;
