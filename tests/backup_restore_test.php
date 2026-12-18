@@ -167,7 +167,7 @@ final class backup_restore_test extends advanced_testcase {
     }
 
     /**
-     * User agreement state is restored against the restored course module id.
+     * Restore keeps each response with its learner and restores it against the correct course module.
      */
     public function test_consentform_state_uses_restored_course_module_mapping(): void {
         global $CFG, $DB;
@@ -176,30 +176,60 @@ final class backup_restore_test extends advanced_testcase {
         $this->setAdminUser();
         $CFG->enablecompletion = true;
 
-        $course = $this->getDataGenerator()->create_course(['enablecompletion' => COMPLETION_ENABLED]);
-        $user = $this->getDataGenerator()->create_user();
-        $this->getDataGenerator()->enrol_user($user->id, $course->id, 'student');
-        $consentform = $this->create_consentform($course);
-
-        $DB->insert_record('consentform_state', [
-            'consentformcmid' => $consentform->cmid,
-            'userid' => $user->id,
-            'state' => CONSENTFORM_STATUS_AGREED,
-            'timestamp' => time(),
-        ]);
+        $generator = $this->getDataGenerator();
+        $course = $generator->create_course(['enablecompletion' => COMPLETION_ENABLED]);
+        $firstlearner = $generator->create_and_enrol($course, 'student');
+        $secondlearner = $generator->create_and_enrol($course, 'student');
+        $forms = [
+            [
+                $this->create_consentform($course, ['name' => 'Workshop consent']),
+                [
+                    $firstlearner->id => [CONSENTFORM_STATUS_AGREED, 1700000100],
+                    $secondlearner->id => [CONSENTFORM_STATUS_REFUSED, 1700000200],
+                ],
+            ],
+            [
+                $this->create_consentform($course, ['name' => 'Research consent']),
+                [
+                    $firstlearner->id => [CONSENTFORM_STATUS_REVOKED, 1700000300],
+                    $secondlearner->id => [CONSENTFORM_STATUS_AGREED, 1700000400],
+                ],
+            ],
+        ];
+        $sourcerecords = [];
+        foreach ($forms as [$form, $responses]) {
+            $conditions = ['consentformcmid' => $form->cmid];
+            foreach ($responses as $userid => [$state, $timestamp]) {
+                $DB->insert_record('consentform_state', $conditions + [
+                    'userid' => $userid,
+                    'state' => $state,
+                    'timestamp' => $timestamp,
+                ]);
+            }
+            $sourcerecords[$form->cmid] = $DB->get_records('consentform_state', $conditions, 'id');
+        }
 
         $backupid = $this->backup_course($course, true);
         $newcourseid = $this->restore_course($backupid, $course, true);
-        $restored = $DB->get_record('consentform', ['course' => $newcourseid], '*', MUST_EXIST);
-        $restoredcm = get_coursemodule_from_instance('consentform', $restored->id, $newcourseid, false, MUST_EXIST);
+        $this->assertSame(2, $DB->count_records('consentform', ['course' => $newcourseid]));
+        foreach ($forms as [$form, $responses]) {
+            $restored = $DB->get_record('consentform', ['course' => $newcourseid, 'name' => $form->name], 'id', MUST_EXIST);
+            $restoredcm = get_coursemodule_from_instance('consentform', $restored->id, $newcourseid, false, MUST_EXIST);
+            $this->assertNotEquals($form->cmid, $restoredcm->id);
 
-        $state = $DB->get_record('consentform_state', [
-            'consentformcmid' => $restoredcm->id,
-            'userid' => $user->id,
-        ], '*', MUST_EXIST);
+            $conditions = ['consentformcmid' => $restoredcm->id];
+            $this->assertSame(count($responses), $DB->count_records('consentform_state', $conditions));
+            foreach ($responses as $userid => [$state, $timestamp]) {
+                $restoredresponse = $DB->get_record('consentform_state', $conditions + ['userid' => $userid], '*', MUST_EXIST);
+                $this->assertEquals($state, $restoredresponse->state);
+                $this->assertEquals($timestamp, $restoredresponse->timestamp);
+            }
 
-        $this->assertEquals(CONSENTFORM_STATUS_AGREED, $state->state);
-        $this->assertNotEquals($consentform->cmid, $state->consentformcmid);
+            $this->assertEquals(
+                $sourcerecords[$form->cmid],
+                $DB->get_records('consentform_state', ['consentformcmid' => $form->cmid], 'id'),
+            );
+        }
     }
 
     /**
